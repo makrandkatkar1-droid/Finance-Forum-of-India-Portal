@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { query, logAudit, withTransaction } from "@/lib/db";
+import { query, logAudit, withTransaction, ensureComponentKind } from "@/lib/db";
 import { syncComponents, syncModules, uniqueCode, validateSubject } from "@/lib/subjects";
 import { getSession } from "@/lib/auth";
 import { canEditCourse } from "@/lib/authz";
@@ -8,6 +8,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ cour
   const session = await getSession();
   if (!session) return NextResponse.json({ error: "Not authenticated." }, { status: 401 });
   const { courseId } = await params;
+  await ensureComponentKind();
 
   const courseRes = await query(
     `SELECT c.id, c.name, c.code, c.day_allocated, c.day_parity, c.total_hours, c.batch_id, c.results_published,
@@ -22,7 +23,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ cour
     query("SELECT id, week_number, week_start_date, session_type, activity_name, topics, module_id FROM weekly_plans WHERE course_id = $1 ORDER BY week_start_date", [courseId]),
     query("SELECT id, title, description, deadline FROM assignments WHERE course_id = $1 ORDER BY deadline", [courseId]),
     query("SELECT id, test_type, test_date FROM tests WHERE course_id = $1 ORDER BY test_date", [courseId]),
-    query("SELECT id, component_name, max_marks, display_order FROM assessment_components WHERE course_id = $1 ORDER BY display_order", [courseId]),
+    query("SELECT id, component_name, max_marks, display_order, kind FROM assessment_components WHERE course_id = $1 ORDER BY display_order", [courseId]),
     query("SELECT id, session_date FROM attendance_sessions WHERE course_id = $1 ORDER BY session_date", [courseId]),
   ]);
 
@@ -70,7 +71,9 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ cour
     weeklyPlans: weeklyPlans.rows,
     assignments: assignments.rows,
     tests: tests.rows,
-    components: components.rows,
+    // Internal sections stay in "components"; external sections are listed separately.
+    components: components.rows.filter((c) => c.kind !== "external"),
+    externalComponents: components.rows.filter((c) => c.kind === "external"),
     scores,
     summativeMarks,
     attendanceSessions: attendanceSessions.rows,
@@ -116,6 +119,7 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ cour
 
   const problem = validateSubject(body, { partial: true });
   if (problem) return NextResponse.json({ error: problem }, { status: 400 });
+  await ensureComponentKind();
 
   const found = await query("SELECT id, batch_id FROM courses WHERE id = $1", [courseId]);
   if (found.rows.length === 0) return NextResponse.json({ error: "Subject not found." }, { status: 404 });
@@ -155,7 +159,8 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ cour
       await client.query("UPDATE summative_marks SET marks_obtained = $1 WHERE course_id = $2 AND marks_obtained > $1", [Math.round(Number(body.externalMaxMarks)), courseId]);
     }
     if (body.modules !== undefined) await syncModules(client, courseId, body.modules, session.id);
-    if (body.components !== undefined) await syncComponents(client, courseId, body.components);
+    if (body.components !== undefined) await syncComponents(client, courseId, body.components, "internal");
+    if (body.externalComponents !== undefined) await syncComponents(client, courseId, body.externalComponents, "external");
     const res = await client.query("SELECT id, name, code FROM courses WHERE id = $1", [courseId]);
     return res.rows[0];
   }).catch((err) => {
