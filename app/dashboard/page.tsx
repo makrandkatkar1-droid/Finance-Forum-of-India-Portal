@@ -1099,6 +1099,38 @@ function CredentialsPanel({ batchId, students, onStudentsChanged, onFacultyChang
   const loadFaculty = useCallback(() => api("/api/faculty").then((d) => setFaculty(d.faculty || [])), []);
   useEffect(() => { loadCreds(); loadFaculty(); }, [loadCreds, loadFaculty]);
   const draft = useDraft("credentials", async () => { await Promise.all([loadCreds(), loadFaculty(), onStudentsChanged(), onFacultyChanged()]); });
+
+  // ── Student order (1st, 2nd, 3rd ...) ──
+  // The new order is held in the draft like any other edit and saved with Save.
+  // Every other screen (marks, attendance, fees, reports) follows this order.
+  const originalOrder = students.map((s) => s.id).join(",");
+  const originalPos = new Map(students.map((s, i) => [s.id, i]));
+  const studentById = new Map(students.map((s) => [s.id, s]));
+  const orderIds = (() => {
+    const staged = draft.get<string>("order", originalOrder);
+    const ids = staged ? staged.split(",").filter((id) => studentById.has(id)) : [];
+    const seen = new Set(ids);
+    for (const s of students) if (!seen.has(s.id)) ids.push(s.id);
+    return ids;
+  })();
+  const orderedStudents = orderIds.map((id) => studentById.get(id)!);
+  const orderChanged = orderIds.join(",") !== originalOrder;
+  const setOrder = (ids: string[]) => draft.stage("order", ids.join(","),
+    (v) => api("/api/students/reorder", { method: "POST", body: JSON.stringify({ batchId, order: String(v).split(",").filter(Boolean) }) }),
+    originalOrder);
+  const moveStudentTo = (id: string, position: number) => {
+    const ids = orderIds.filter((x) => x !== id);
+    const p = Math.max(1, Math.min(orderIds.length, Math.round(position)));
+    ids.splice(p - 1, 0, id);
+    setOrder(ids);
+  };
+  const studentLabel = (s: StudentRow) => (s.name?.trim() ? s.name.trim() : s.label);
+  const sortStudentsByName = () => {
+    if (orderChanged || window.confirm("Arrange all students alphabetically by name? You can still adjust the order before saving.")) {
+      setOrder([...orderedStudents].sort((a, b) => studentLabel(a).localeCompare(studentLabel(b), "en", { sensitivity: "base" })).map((s) => s.id));
+    }
+  };
+
   const removeFaculty = async (f: FacultyRow) => {
     if (!window.confirm(`Delete ${f.name}'s faculty account? They will no longer be able to log in.`)) return;
     setFacultyError("");
@@ -1174,8 +1206,16 @@ function CredentialsPanel({ batchId, students, onStudentsChanged, onFacultyChang
           <div>
             <div style={{ fontSize: 13.5, fontWeight: 700, color: THEME.navy, marginBottom: 4 }}>Student logins <span style={{ fontWeight: 500, color: THEME.textMuted }}>· {students.length} student{students.length === 1 ? "" : "s"} in this batch</span></div>
             <div style={{ fontSize: 12, color: THEME.textMuted }}>Each student has their own username and password. Deleting a student removes them and all their data from the portal.</div>
+            <div style={{ fontSize: 12, color: THEME.textMuted, marginTop: 4 }}>
+              <strong style={{ color: THEME.navy }}>Order:</strong> type a position number (1, 2, 3 …) and press Enter, or use the arrows. After you click Save, students appear in this order in every subject: marks, attendance, fees and reports.
+            </div>
           </div>
-          <div style={{ display: "flex", gap: 8 }}>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            {students.length > 1 && (
+              <button onClick={sortStudentsByName} style={{ display: "flex", alignItems: "center", gap: 6, padding: "8px 14px", borderRadius: 8, border: `1px solid ${THEME.border}`, background: THEME.card, color: THEME.navy, fontSize: 12.5, fontWeight: 600, cursor: "pointer" }}>
+                Sort A–Z by name
+              </button>
+            )}
             {selectedStudents.length > 0 && (
               <button onClick={() => setToDelete(selectedStudents)} style={{ display: "flex", alignItems: "center", gap: 6, padding: "8px 14px", borderRadius: 8, border: "1px solid #F1C9C9", background: "#FFF5F5", color: "#A32D2D", fontSize: 12.5, fontWeight: 700, cursor: "pointer" }}>
                 <Trash2 size={14} /> Delete selected ({selectedStudents.length})
@@ -1188,14 +1228,28 @@ function CredentialsPanel({ batchId, students, onStudentsChanged, onFacultyChang
         </div>
         {showAdd && <AddStudentForm batchId={batchId} onCancel={() => setShowAdd(false)} onAdded={async () => { await onStudentsChanged(); }} />}
         <div style={{ maxHeight: 420, overflowY: "auto", overflowX: "auto" }}>
-          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12, minWidth: 700 }}>
+          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12, minWidth: 800 }}>
             <thead><tr style={{ borderBottom: `1px solid ${THEME.border}`, textAlign: "left" }}>
-              <th style={{ padding: "6px 8px", width: 28 }}><input type="checkbox" title="Select all" checked={allSelected} onChange={() => setSelected(allSelected ? {} : Object.fromEntries(students.map((s) => [s.id, true])))} /></th><th style={{ padding: "6px 8px" }}>Seat</th><th style={{ padding: "6px 8px" }}>Name</th><th style={{ padding: "6px 8px" }}>Username</th><th style={{ padding: "6px 8px" }}>New password</th><th style={{ padding: "6px 8px", textAlign: "center" }}>Delete</th>
+              <th style={{ padding: "6px 8px", width: 28 }}><input type="checkbox" title="Select all" checked={allSelected} onChange={() => setSelected(allSelected ? {} : Object.fromEntries(students.map((s) => [s.id, true])))} /></th><th style={{ padding: "6px 8px" }}>Order</th><th style={{ padding: "6px 8px" }}>Student ID</th><th style={{ padding: "6px 8px" }}>Name</th><th style={{ padding: "6px 8px" }}>Username</th><th style={{ padding: "6px 8px" }}>New password</th><th style={{ padding: "6px 8px", textAlign: "center" }}>Delete</th>
             </tr></thead>
             <tbody>
-              {students.map((s) => (
-                <tr key={s.id} style={{ borderBottom: `1px solid ${THEME.border}`, background: selected[s.id] ? "#FFF8F8" : undefined }}>
+              {orderedStudents.map((s, idx) => {
+                const moved = originalPos.get(s.id) !== idx;
+                const arrowBtn = (disabled: boolean) => ({ width: 24, height: 24, display: "inline-flex", alignItems: "center", justifyContent: "center", borderRadius: 5, border: `1px solid ${THEME.border}`, background: THEME.card, color: disabled ? THEME.border : THEME.textMuted, cursor: disabled ? "default" : "pointer", padding: 0 } as const);
+                return (
+                <tr key={s.id} style={{ borderBottom: `1px solid ${THEME.border}`, background: selected[s.id] ? "#FFF8F8" : moved ? "#FFFBF4" : undefined }}>
                   <td style={{ padding: "5px 8px" }}><input type="checkbox" checked={!!selected[s.id]} onChange={() => setSelected((sel) => ({ ...sel, [s.id]: !sel[s.id] }))} /></td>
+                  <td style={{ padding: "5px 8px", whiteSpace: "nowrap" }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                      <input key={`pos-${s.id}-${idx}`} type="number" min={1} max={orderedStudents.length} defaultValue={idx + 1}
+                        title="Type a position and press Enter" aria-label={`Position of ${studentLabel(s)}`}
+                        onBlur={(e) => { const v = Number(e.target.value); if (v >= 1 && v !== idx + 1) moveStudentTo(s.id, v); else e.target.value = String(idx + 1); }}
+                        onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }}
+                        style={{ ...inputStyle, width: 52, textAlign: "center", fontWeight: 700, ...dirtyStyle(moved) }} />
+                      <button title="Move up" disabled={idx === 0} onClick={() => moveStudentTo(s.id, idx)} style={arrowBtn(idx === 0)}><ArrowUp size={12} /></button>
+                      <button title="Move down" disabled={idx === orderedStudents.length - 1} onClick={() => moveStudentTo(s.id, idx + 2)} style={arrowBtn(idx === orderedStudents.length - 1)}><ArrowDown size={12} /></button>
+                    </div>
+                  </td>
                   <td style={{ padding: "5px 8px", color: THEME.textFaint }}>{s.label}</td>
                   <td style={{ padding: "5px 8px" }}>{Field({ k: `stu:${s.id}:name`, original: s.name || "", width: 140, placeholder: "Enter name", commit: (v) => patchStudent(s.id, { name: v }) })}</td>
                   <td style={{ padding: "5px 8px" }}>{Field({ k: `stu:${s.id}:username`, original: s.username || "", width: 110, commit: (v) => patchStudent(s.id, { username: v }) })}</td>
@@ -1207,8 +1261,9 @@ function CredentialsPanel({ batchId, students, onStudentsChanged, onFacultyChang
                     </button>
                   </td>
                 </tr>
-              ))}
-              {students.length === 0 && <tr><td colSpan={6} style={{ padding: 16, textAlign: "center", color: THEME.textFaint }}>No students in this batch yet. Click “Add student” to add one.</td></tr>}
+                );
+              })}
+              {students.length === 0 && <tr><td colSpan={7}style={{ padding: 16, textAlign: "center", color: THEME.textFaint }}>No students in this batch yet. Click “Add student” to add one.</td></tr>}
             </tbody>
           </table>
         </div>
@@ -1384,6 +1439,68 @@ const smallBtn = (tone: "plain" | "green" | "navy" | "red" = "plain") => ({
 } as const);
 const inputBox = { padding: "8px 10px", borderRadius: 7, border: `1px solid ${THEME.border}`, fontSize: 13, background: THEME.card, boxSizing: "border-box" as const };
 const labelStyle = { fontSize: 11.5, color: THEME.textMuted, display: "block", marginBottom: 4 } as const;
+const iconBtnStyle = { width: 28, height: 28, display: "inline-flex", alignItems: "center", justifyContent: "center", borderRadius: 6, border: `1px solid ${THEME.border}`, background: THEME.card, cursor: "pointer", color: THEME.textMuted, flexShrink: 0 } as const;
+function moveItem<T>(list: T[], i: number, dir: -1 | 1) { const j = i + dir; if (j < 0 || j >= list.length) return list; const next = [...list]; [next[i], next[j]] = [next[j], next[i]]; return next; }
+
+// The list of internal sections (name + out-of marks) with add / remove / reorder,
+// plus the external marks and the grand total. Used in subject setup and the Marks tab.
+function PatternEditor({ components, onChange, externalMax, onExternalMaxChange }: {
+  components: PatternRow[]; onChange: (rows: PatternRow[]) => void; externalMax: string; onExternalMaxChange: (v: string) => void;
+}) {
+  const internalTotal = components.reduce((s, c) => s + (Number(c.maxMarks) || 0), 0);
+  const ext = Number(externalMax) || 0;
+  const update = (i: number, patch: Partial<PatternRow>) => onChange(components.map((x, j) => (j === i ? { ...x, ...patch } : x)));
+  return (
+    <>
+      <div style={{ border: `1px solid ${THEME.border}`, borderRadius: 10, overflow: "hidden", background: THEME.card }}>
+        {components.length === 0 && <div style={{ padding: 12, fontSize: 12.5, color: THEME.textFaint }}>No internal sections. Add one below or start from a pattern.</div>}
+        {components.map((c, i) => (
+          <div key={c.id || `new-${i}`} style={{ display: "flex", gap: 6, alignItems: "center", padding: "8px 10px", borderBottom: `1px solid ${THEME.border}` }}>
+            <div style={{ width: 22, textAlign: "center", fontSize: 12, fontWeight: 700, color: THEME.textMuted, flexShrink: 0 }}>{i + 1}</div>
+            <input value={c.name} placeholder="Section name, e.g. Test 1" onChange={(e) => update(i, { name: e.target.value })} style={{ ...inputBox, flex: 1, minWidth: 0 }} />
+            {isAttendanceComponent(String(c.name)) && <span title="Filled automatically from the Attendance tab" style={{ fontSize: 10, fontWeight: 700, padding: "2px 7px", borderRadius: 20, background: THEME.greenLight, color: THEME.greenDark, flexShrink: 0 }}>AUTO</span>}
+            <span style={{ fontSize: 11.5, color: THEME.textMuted, flexShrink: 0 }}>out of</span>
+            <input type="number" min={1} value={c.maxMarks} onChange={(e) => update(i, { maxMarks: e.target.value })} style={{ ...inputBox, width: 72, textAlign: "center" }} aria-label="Out of marks" />
+            <button title="Move up" onClick={() => onChange(moveItem(components, i, -1))} style={iconBtnStyle}><ArrowUp size={13} /></button>
+            <button title="Move down" onClick={() => onChange(moveItem(components, i, 1))} style={iconBtnStyle}><ArrowDown size={13} /></button>
+            <button title="Delete section" onClick={() => onChange(components.filter((_, j) => j !== i))} style={{ ...iconBtnStyle, color: "#A32D2D" }}><X size={13} /></button>
+          </div>
+        ))}
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, padding: "10px 12px", background: THEME.bg, flexWrap: "wrap" }}>
+          <button onClick={() => onChange([...components, { name: "", maxMarks: 10 }])} style={smallBtn("plain")}><Plus size={13} /> Add section</button>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, fontSize: 12.5, flexWrap: "wrap" }}>
+            <span style={{ color: THEME.greenDark, fontWeight: 700 }}>Internal: {internalTotal}</span>
+            <span style={{ color: THEME.textFaint }}>+</span>
+            <span style={{ color: THEME.purple, fontWeight: 700, display: "inline-flex", alignItems: "center", gap: 5 }}>External:
+              <input type="number" min={0} value={externalMax} onChange={(e) => onExternalMaxChange(e.target.value)} style={{ ...inputBox, width: 64, padding: "5px 6px", textAlign: "center" }} aria-label="External marks" />
+            </span>
+            <span style={{ color: THEME.textFaint }}>=</span>
+            <span style={{ color: THEME.navy, fontWeight: 800 }}>Total {internalTotal + ext}</span>
+          </div>
+        </div>
+      </div>
+      <div style={{ fontSize: 11.5, color: THEME.textFaint, marginTop: 6 }}>A section with “attendance” in its name is filled in automatically from the Attendance tab.</div>
+    </>
+  );
+}
+
+// Checks before saving a changed internal pattern. Returns an error message,
+// or the list of warnings the admin should confirm (deleted sections lose their marks).
+function checkPattern(rows: PatternRow[], externalMax: string, original?: { components: PatternRow[]; externalMax: string }): { error?: string; warnings: string[] } {
+  if (rows.some((c) => !String(c.name).trim())) return { error: "Every internal section needs a name.", warnings: [] };
+  if (rows.some((c) => !(Number(c.maxMarks) > 0) || !Number.isInteger(Number(c.maxMarks)))) return { error: "Every internal section needs whole-number marks above 0.", warnings: [] };
+  if (!(Number(externalMax) >= 0) || String(externalMax).trim() === "") return { error: "External marks must be 0 or more.", warnings: [] };
+  const warnings: string[] = [];
+  if (original) {
+    const kept = new Set(rows.map((c) => c.id).filter(Boolean));
+    const removed = original.components.filter((c) => c.id && !kept.has(c.id));
+    const lowered = rows.filter((c) => { const o = original.components.find((x) => x.id && x.id === c.id); return o && Number(c.maxMarks) < Number(o.maxMarks); });
+    if (removed.length) warnings.push(`Deleting ${removed.map((c) => `"${c.name}"`).join(", ")} also deletes any marks already entered for ${removed.length > 1 ? "them" : "it"}.`);
+    if (lowered.length) warnings.push(`Lowering the out-of marks for ${lowered.map((c) => `"${c.name}"`).join(", ")} caps marks already entered above the new maximum.`);
+    if (Number(externalMax) < Number(original.externalMax)) warnings.push(`Lowering external marks caps any external marks already entered above ${externalMax}.`);
+  }
+  return { warnings };
+}
 
 function SubjectsPanel({ batchId, batchName, semesters, courses, selectedSemesterId, onSelectSemester, onChanged, onOpenCourse, onOpenCredentials }: {
   batchId: string; batchName: string; semesters: Semester[]; courses: CourseSummary[]; selectedSemesterId: string | null;
@@ -1591,8 +1708,6 @@ function SubjectForm({ course, batchId, semesters, semesterId, faculty, allCours
 
   const set = (patch: Partial<FormState>) => setForm({ ...form, ...patch });
   const move = <T,>(list: T[], i: number, dir: -1 | 1) => { const j = i + dir; if (j < 0 || j >= list.length) return list; const next = [...list]; [next[i], next[j]] = [next[j], next[i]]; return next; };
-  const internalTotal = form.components.reduce((s, c) => s + (Number(c.maxMarks) || 0), 0);
-  const ext = Number(form.externalMax) || 0;
 
   const loadPattern = async (value: string) => {
     if (!value) return;
@@ -1714,33 +1829,7 @@ function SubjectForm({ course, batchId, semesters, semesterId, faculty, allCours
           )}
         </select>
       </div>
-      <div style={{ border: `1px solid ${THEME.border}`, borderRadius: 10, overflow: "hidden" }}>
-        {form.components.length === 0 && <div style={{ padding: 12, fontSize: 12.5, color: THEME.textFaint }}>No internal components. Add one below or start from a pattern.</div>}
-        {form.components.map((c, i) => (
-          <div key={c.id || `new-${i}`} style={{ display: "flex", gap: 6, alignItems: "center", padding: "8px 10px", borderBottom: `1px solid ${THEME.border}` }}>
-            <input value={c.name} placeholder="Component name, e.g. Test 1" onChange={(e) => set({ components: form.components.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)) })} style={{ ...inputBox, flex: 1, minWidth: 0 }} />
-            {isAttendanceComponent(String(c.name)) && <span title="Filled automatically from the Attendance tab" style={{ fontSize: 10, fontWeight: 700, padding: "2px 7px", borderRadius: 20, background: THEME.greenLight, color: THEME.greenDark, flexShrink: 0 }}>AUTO</span>}
-            <input type="number" min={1} value={c.maxMarks} onChange={(e) => set({ components: form.components.map((x, j) => (j === i ? { ...x, maxMarks: e.target.value } : x)) })} style={{ ...inputBox, width: 72, textAlign: "center" }} aria-label="Maximum marks" />
-            <span style={{ fontSize: 11.5, color: THEME.textMuted, flexShrink: 0 }}>marks</span>
-            <button title="Move up" onClick={() => set({ components: move(form.components, i, -1) })} style={iconBtn}><ArrowUp size={13} /></button>
-            <button title="Move down" onClick={() => set({ components: move(form.components, i, 1) })} style={iconBtn}><ArrowDown size={13} /></button>
-            <button title="Remove component" onClick={() => set({ components: form.components.filter((_, j) => j !== i) })} style={{ ...iconBtn, color: "#A32D2D" }}><X size={13} /></button>
-          </div>
-        ))}
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, padding: "10px 12px", background: THEME.bg, flexWrap: "wrap" }}>
-          <button onClick={() => set({ components: [...form.components, { name: "", maxMarks: 10 }] })} style={smallBtn("plain")}><Plus size={13} /> Add component</button>
-          <div style={{ display: "flex", alignItems: "center", gap: 10, fontSize: 12.5, flexWrap: "wrap" }}>
-            <span style={{ color: THEME.greenDark, fontWeight: 700 }}>Internal: {internalTotal}</span>
-            <span style={{ color: THEME.textFaint }}>+</span>
-            <span style={{ color: THEME.purple, fontWeight: 700, display: "inline-flex", alignItems: "center", gap: 5 }}>External:
-              <input type="number" min={0} value={form.externalMax} onChange={(e) => set({ externalMax: e.target.value })} style={{ ...inputBox, width: 64, padding: "5px 6px", textAlign: "center" }} aria-label="External marks" />
-            </span>
-            <span style={{ color: THEME.textFaint }}>=</span>
-            <span style={{ color: THEME.navy, fontWeight: 800 }}>Total {internalTotal + ext}</span>
-          </div>
-        </div>
-      </div>
-      <div style={{ fontSize: 11.5, color: THEME.textFaint, marginTop: 6 }}>A component with “attendance” in its name is filled in automatically from the Attendance tab.</div>
+      <PatternEditor components={form.components} onChange={(rows) => set({ components: rows })} externalMax={form.externalMax} onExternalMaxChange={(v) => set({ externalMax: v })} />
 
       {error && <div style={{ marginTop: 12, padding: "8px 12px", borderRadius: 8, background: "#FCEBEB", color: "#A32D2D", fontSize: 12.5 }}>{error}</div>}
       <div style={{ display: "flex", justifyContent: "flex-end", alignItems: "center", gap: 8, marginTop: 16 }}>
@@ -2056,6 +2145,113 @@ function Tests({ detail, courseId, onRefresh }: { detail: CourseDetail; courseId
   );
 }
 
+// Admin: change this subject's internal sections (add, delete, rename, reorder,
+// change out-of marks) and its external marks, right from the Marks tab.
+function InternalSectionsCard({ detail, courseId, marksUnsaved, onSaved }: { detail: CourseDetail; courseId: string; marksUnsaved: boolean; onSaved: () => unknown }) {
+  const original = useMemo(() => ({
+    components: detail.components.map((c) => ({ id: c.id, name: c.component_name, maxMarks: c.max_marks } as PatternRow)),
+    externalMax: String(detail.course.external_max_marks ?? 50),
+  }), [detail]);
+  const [open, setOpen] = useState(false);
+  const [rows, setRows] = useState<PatternRow[]>([]);
+  const [ext, setExt] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  const norm = (r: PatternRow[], e: string) => JSON.stringify({ r: r.map((c) => [c.id || "", String(c.name).trim(), Number(c.maxMarks)]), e: Number(e) });
+  const dirty = open && norm(rows, ext) !== norm(original.components, original.externalMax);
+  const panelId = `sections-${courseId}`;
+  useEffect(() => {
+    if (dirty) dirtyPanels.add(panelId); else dirtyPanels.delete(panelId);
+    return () => { dirtyPanels.delete(panelId); };
+  }, [dirty, panelId]);
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ""; };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
+
+  const startEdit = () => {
+    if (marksUnsaved) { setError("You have unsaved marks in the table below. Click Save (or Discard) at the bottom first, then edit the sections."); return; }
+    setError(""); setRows(original.components.map((c) => ({ ...c }))); setExt(original.externalMax); setOpen(true);
+  };
+  const cancel = () => {
+    if (dirty && !window.confirm("Discard your changes to the internal sections?")) return;
+    dirtyPanels.delete(panelId); setOpen(false); setError("");
+  };
+  const loadPreset = (key: string) => {
+    const preset = PATTERN_PRESETS.find((p) => p.key === key);
+    if (!preset) return;
+    if (rows.length && !window.confirm("Replace the current sections with this pattern? Marks entered for removed sections will be deleted when you save.")) return;
+    setRows(preset.rows.map((r) => ({ ...r })));
+  };
+  const save = async () => {
+    setError("");
+    const check = checkPattern(rows, ext, original);
+    if (check.error) { setError(check.error); return; }
+    if (check.warnings.length && !window.confirm(`${check.warnings.join("\n\n")}\n\nSave anyway?`)) return;
+    setSaving(true);
+    try {
+      await api(`/api/courses/${courseId}`, { method: "PUT", body: JSON.stringify({
+        components: rows.map((c) => ({ id: c.id, name: String(c.name).trim(), maxMarks: Number(c.maxMarks) })),
+        externalMaxMarks: Number(ext),
+      }) });
+      dirtyPanels.delete(panelId);
+      await onSaved();
+      setOpen(false);
+    } catch (e: any) { setError(e.message || "Could not save the sections."); }
+    setSaving(false);
+  };
+
+  const internalTotal = detail.components.reduce((s, c) => s + Number(c.max_marks || 0), 0);
+  const extMax = Number(detail.course.external_max_marks ?? 50);
+
+  return (
+    <div style={{ padding: 14, border: `1.5px solid ${open ? (dirty ? THEME.orange : THEME.green) : THEME.border}`, borderRadius: 12, background: THEME.card, marginBottom: 14 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap", marginBottom: open ? 10 : 8 }}>
+        <div style={{ fontSize: 13.5, fontWeight: 700, color: THEME.navy }}>Internal marks sections</div>
+        {open ? (
+          <select value="" onChange={(e) => loadPreset(e.target.value)} style={{ ...inputBox, fontSize: 12, padding: "6px 8px" }}>
+            <option value="">Start from a pattern…</option>
+            {PATTERN_PRESETS.map((p) => <option key={p.key} value={p.key}>{p.label}</option>)}
+          </select>
+        ) : (
+          <button onClick={startEdit} style={smallBtn("navy")}><Pencil size={13} /> Edit sections &amp; out-of marks</button>
+        )}
+      </div>
+
+      {!open && (
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+          {detail.components.length === 0 && <span style={{ fontSize: 12.5, color: THEME.textFaint }}>No internal sections yet. Click “Edit sections” to add them.</span>}
+          {detail.components.map((c) => (
+            <span key={c.id} style={{ fontSize: 12, padding: "3px 10px", borderRadius: 20, background: THEME.bg, border: `1px solid ${THEME.border}`, color: THEME.navy }}>
+              {c.component_name} <span style={{ color: THEME.textMuted }}>/ {c.max_marks}</span>
+            </span>
+          ))}
+          <span style={{ fontSize: 12, color: THEME.textMuted, marginLeft: 6 }}>
+            Internal <strong style={{ color: THEME.greenDark }}>{internalTotal}</strong> + External <strong style={{ color: THEME.purple }}>{extMax}</strong> = <strong style={{ color: THEME.navy }}>{internalTotal + extMax}</strong>
+          </span>
+        </div>
+      )}
+
+      {open && <PatternEditor components={rows} onChange={setRows} externalMax={ext} onExternalMaxChange={setExt} />}
+
+      {error && <div style={{ marginTop: 10, padding: "8px 12px", borderRadius: 8, background: "#FCEBEB", color: "#A32D2D", fontSize: 12.5 }}>{error}</div>}
+
+      {open && (
+        <div style={{ display: "flex", justifyContent: "flex-end", alignItems: "center", gap: 8, marginTop: 12 }}>
+          {dirty && <span style={{ fontSize: 12.5, color: THEME.orange, fontWeight: 600, marginRight: "auto" }}>Unsaved changes to sections</span>}
+          <button onClick={cancel} disabled={saving} style={smallBtn("plain")}>Cancel</button>
+          <button onClick={save} disabled={saving || !dirty} style={{ ...smallBtn("green"), padding: "8px 18px", opacity: saving || !dirty ? 0.6 : 1 }}>
+            <Save size={14} /> {saving ? "Saving…" : "Save sections"}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function Marks({ detail: savedDetail, students, courseId, isAdmin, onRefresh }: { detail: CourseDetail; students: StudentRow[]; courseId: string; isAdmin: boolean; onRefresh: () => unknown }) {
   const canEdit = savedDetail.canEdit;
   const draft = useDraft(`marks-${courseId}`, onRefresh);
@@ -2113,6 +2309,7 @@ function Marks({ detail: savedDetail, students, courseId, isAdmin, onRefresh }: 
 
   return (
     <div>
+      {isAdmin && <InternalSectionsCard detail={savedDetail} courseId={courseId} marksUnsaved={draft.count > 0} onSaved={onRefresh} />}
       {isAdmin && (
         <div style={{ display: "flex", justifyContent: "flex-end", gap: 10, marginBottom: 12 }}>
           <button onClick={togglePublish} style={{ display: "flex", alignItems: "center", gap: 6, padding: "8px 14px", borderRadius: 8, border: "none", background: detail.course.results_published ? THEME.greenLight : THEME.navy, color: detail.course.results_published ? THEME.greenDark : "white", fontSize: 12.5, fontWeight: 600, cursor: "pointer" }}>
