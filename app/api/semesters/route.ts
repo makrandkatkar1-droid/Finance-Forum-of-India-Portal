@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { query, logAudit, withTransaction } from "@/lib/db";
+import { query, logAudit, withTransaction, ensureComponentKind } from "@/lib/db";
 import { getSession } from "@/lib/auth";
 import { allowedBatchIds } from "@/lib/authz";
 import { insertSubject } from "@/lib/subjects";
@@ -32,6 +32,7 @@ export async function POST(req: NextRequest) {
   const { batchId, name, copyFromSemesterId } = await req.json();
   if (!batchId) return NextResponse.json({ error: "batchId is required." }, { status: 400 });
 
+  if (copyFromSemesterId) await ensureComponentKind();
   const result = await withTransaction(async (client) => {
     const next = await client.query("SELECT COALESCE(MAX(semester_number), 0) + 1 AS n FROM semesters WHERE batch_id = $1", [batchId]);
     const number = next.rows[0].n as number;
@@ -52,13 +53,14 @@ export async function POST(req: NextRequest) {
       for (const c of src.rows) {
         const [mods, comps] = await Promise.all([
           client.query("SELECT module_name FROM modules WHERE course_id = $1 ORDER BY module_number", [c.id]),
-          client.query("SELECT component_name, max_marks FROM assessment_components WHERE course_id = $1 ORDER BY display_order", [c.id]),
+          client.query("SELECT component_name, max_marks, kind FROM assessment_components WHERE course_id = $1 ORDER BY display_order", [c.id]),
         ]);
         await insertSubject(client, {
           batchId, semesterId: sem.rows[0].id, name: c.name, code: c.code, facultyId: c.faculty_id,
           dayAllocated: c.day_allocated, dayParity: c.day_parity, totalHours: c.total_hours, externalMaxMarks: c.external_max_marks,
           modules: mods.rows.map((m) => ({ name: m.module_name || "" })),
-          components: comps.rows.map((x) => ({ name: x.component_name, maxMarks: x.max_marks })),
+          components: comps.rows.filter((x) => x.kind !== "external").map((x) => ({ name: x.component_name, maxMarks: x.max_marks })),
+          externalComponents: comps.rows.filter((x) => x.kind === "external").map((x) => ({ name: x.component_name, maxMarks: x.max_marks })),
         }, session.id);
         copied++;
       }
