@@ -39,10 +39,11 @@ export function validateSubject(body: any, { partial = false } = {}): string | n
   if (body.dayParity && !["odd", "even"].includes(body.dayParity)) return "Invalid week pattern.";
   if (body.totalHours !== undefined && body.totalHours !== null && body.totalHours !== "" && (isNaN(Number(body.totalHours)) || Number(body.totalHours) < 0)) return "Total hours must be a positive number.";
   if (body.externalMaxMarks !== undefined && (isNaN(Number(body.externalMaxMarks)) || Number(body.externalMaxMarks) < 0 || Number(body.externalMaxMarks) > 500)) return "External marks must be between 0 and 500.";
-  if (body.components !== undefined) {
-    if (!Array.isArray(body.components)) return "Invalid internal pattern.";
-    for (const c of body.components) {
-      if (!c.name || !String(c.name).trim()) return "Every internal component needs a name.";
+  for (const [field, label] of [["components", "internal"], ["externalComponents", "external"]] as const) {
+    if (body[field] === undefined) continue;
+    if (!Array.isArray(body[field])) return `Invalid ${label} pattern.`;
+    for (const c of body[field]) {
+      if (!c.name || !String(c.name).trim()) return `Every ${label} section needs a name.`;
       const m = Number(c.maxMarks);
       if (isNaN(m) || m <= 0 || m > 500 || !Number.isInteger(m)) return `"${c.name}" needs whole-number marks above 0.`;
     }
@@ -78,25 +79,29 @@ export async function syncModules(client: PoolClient, courseId: string, modules:
   }
 }
 
-// Make a subject's internal-assessment components match the list given.
-// Removing a component also removes the marks entered against it.
-export async function syncComponents(client: PoolClient, courseId: string, components: ComponentInput[]) {
-  const existing = await client.query("SELECT id FROM assessment_components WHERE course_id = $1", [courseId]);
+// Make a subject's internal (or external) sections match the list given.
+// Removing a section also removes the marks entered against it.
+// Internal sections use display_order 1, 2, 3 ...; external ones 5001, 5002 ...
+// so the two lists never clash on the (course_id, display_order) unique key.
+export type ComponentKind = "internal" | "external";
+export async function syncComponents(client: PoolClient, courseId: string, components: ComponentInput[], kind: ComponentKind = "internal") {
+  const base = kind === "external" ? 5000 : 0;
+  const existing = await client.query("SELECT id FROM assessment_components WHERE course_id = $1 AND kind = $2", [courseId, kind]);
   const existingIds = new Set(existing.rows.map((r) => r.id));
   const keepIds = new Set(components.filter((c) => c.id && existingIds.has(c.id)).map((c) => c.id));
   const toDelete = [...existingIds].filter((id) => !keepIds.has(id));
   if (toDelete.length) await client.query("DELETE FROM assessment_components WHERE id = ANY($1::uuid[])", [toDelete]);
-  await client.query("UPDATE assessment_components SET display_order = display_order + 10000 WHERE course_id = $1", [courseId]);
+  await client.query("UPDATE assessment_components SET display_order = display_order + 10000 WHERE course_id = $1 AND kind = $2", [courseId, kind]);
   for (let i = 0; i < components.length; i++) {
     const c = components[i];
     const name = String(c.name).trim();
     const max = Math.round(Number(c.maxMarks));
     if (c.id && keepIds.has(c.id)) {
-      await client.query("UPDATE assessment_components SET component_name = $1, max_marks = $2, display_order = $3 WHERE id = $4", [name, max, i + 1, c.id]);
+      await client.query("UPDATE assessment_components SET component_name = $1, max_marks = $2, display_order = $3 WHERE id = $4", [name, max, base + i + 1, c.id]);
       // If the maximum went down, cap marks already entered so totals stay valid.
       await client.query("UPDATE student_scores SET marks_obtained = $1 WHERE component_id = $2 AND marks_obtained > $1", [max, c.id]);
     } else {
-      await client.query("INSERT INTO assessment_components (course_id, component_name, max_marks, display_order) VALUES ($1, $2, $3, $4)", [courseId, name, max, i + 1]);
+      await client.query("INSERT INTO assessment_components (course_id, component_name, max_marks, display_order, kind) VALUES ($1, $2, $3, $4, $5)", [courseId, name, max, base + i + 1, kind]);
     }
   }
 }
@@ -105,7 +110,7 @@ export async function syncComponents(client: PoolClient, courseId: string, compo
 export async function insertSubject(client: PoolClient, s: {
   batchId: string; semesterId: string; name: string; code?: string | null; facultyId: string;
   dayAllocated?: string | null; dayParity?: string | null; totalHours?: number | null; externalMaxMarks?: number;
-  modules: ModuleInput[]; components: ComponentInput[];
+  modules: ModuleInput[]; components: ComponentInput[]; externalComponents?: ComponentInput[];
 }, userId: string) {
   const code = await uniqueCode(client, s.code, s.name);
   const res = await client.query(
@@ -118,5 +123,6 @@ export async function insertSubject(client: PoolClient, s: {
   const courseId = res.rows[0].id;
   await syncModules(client, courseId, s.modules.map((m) => ({ name: m.name })), userId);
   await syncComponents(client, courseId, s.components.map((c) => ({ name: c.name, maxMarks: c.maxMarks })));
+  if (s.externalComponents?.length) await syncComponents(client, courseId, s.externalComponents.map((c) => ({ name: c.name, maxMarks: c.maxMarks })), "external");
   return res.rows[0];
 }

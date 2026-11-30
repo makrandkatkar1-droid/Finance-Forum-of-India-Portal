@@ -42,3 +42,25 @@ export async function logAudit(actorId: string | null, actorName: string, table:
     [actorId, actorName, table, recordId, action]
   );
 }
+
+// External marks can be split into sections, stored alongside the internal
+// sections in assessment_components with kind = 'external'. Older databases
+// don't have that column yet, so add it the first time it's needed (once per
+// server start). Existing sections become 'internal', which is what they were.
+let ensureKindPromise: Promise<void> | null = null;
+export function ensureComponentKind(): Promise<void> {
+  if (!ensureKindPromise) {
+    ensureKindPromise = (async () => {
+      const has = await pool.query(
+        `SELECT 1 FROM information_schema.columns
+         WHERE table_schema = current_schema() AND table_name = 'assessment_components' AND column_name = 'kind'`
+      );
+      if (has.rows.length === 0) {
+        await pool.query(
+          "ALTER TABLE assessment_components ADD COLUMN IF NOT EXISTS kind VARCHAR(10) NOT NULL DEFAULT 'internal'"
+        );
+      }
+    })().catch((err) => { ensureKindPromise = null; throw err; });
+  }
+  return ensureKindPromise;
+}
