@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { query, logAudit, withTransaction } from "@/lib/db";
+import { query, logAudit, withTransaction, ensureComponentKind } from "@/lib/db";
 import { getSession } from "@/lib/auth";
 import { allowedBatchIds } from "@/lib/authz";
 import { insertSubject, validateSubject } from "@/lib/subjects";
@@ -42,11 +42,13 @@ export async function POST(req: NextRequest) {
   const fac = await query("SELECT id FROM users WHERE id = $1 AND role = 'faculty'", [body.facultyId]);
   if (fac.rows.length === 0) return NextResponse.json({ error: "That faculty member was not found." }, { status: 400 });
 
+  await ensureComponentKind();
   const course = await withTransaction((client) => insertSubject(client, {
     batchId: sem.rows[0].batch_id, semesterId: body.semesterId, name: body.name, code: body.code, facultyId: body.facultyId,
     dayAllocated: body.dayAllocated, dayParity: body.dayParity, totalHours: body.totalHours, externalMaxMarks: body.externalMaxMarks,
     modules: (body.modules ?? []).map((m: any) => ({ name: m.name ?? "" })),
     components: (body.components ?? []).map((c: any) => ({ name: c.name, maxMarks: Number(c.maxMarks) })),
+    externalComponents: (body.externalComponents ?? []).map((c: any) => ({ name: c.name, maxMarks: Number(c.maxMarks) })),
   }, session.id));
 
   await logAudit(session.id, session.name, "courses", course.id, `Added subject ${course.name} (${course.code}) to ${sem.rows[0].name}`);
